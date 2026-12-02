@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DN18 | Trợ lý giá thành và báo giá</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px "Segoe UI",sans-serif;background:#eef3f7;color:#183142}header{background:#233b50;color:white;padding:24px max(18px,calc((100% - 1000px)/2))}h1,h2,p{margin-top:0}h1{font-size:1.8rem;margin-bottom:6px}header p{margin:0;color:#e1ebf1}main{max-width:1040px;margin:auto;padding:20px}.card{background:white;border:1px solid #d6e1e8;border-radius:10px;padding:20px;margin-bottom:16px}.inputs,.totals{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}label{font-weight:600}input,select,button,textarea{display:block;width:100%;font:inherit;color:inherit;padding:9px;border:1px solid #99afbd;border-radius:6px;margin-top:6px;background:white}button{width:auto;background:#233b50;color:white;cursor:pointer}button:disabled{opacity:.48;cursor:default}.totals>div{background:#ecf4f7;padding:12px;border-radius:6px}.totals strong{display:block;margin-top:6px}.warn{background:#fff1dd;color:#754218;padding:10px;border-radius:6px}.ok{background:#e7f3ed;color:#24503e;padding:10px;border-radius:6px}small{color:#4e6576}details{margin-top:10px}summary{cursor:pointer}textarea{resize:vertical}.ai-output{white-space:pre-line;margin-top:12px}.actions{display:flex;gap:10px;flex-wrap:wrap}@media(max-width:700px){.inputs,.totals{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:420px){.inputs,.totals{grid-template-columns:1fr}}
+</style></head><body>
+<header><h1>Trợ lý giá thành và báo giá DN18</h1><p>Chủ đề 5, bài bổ sung hướng C</p></header>
+<main>
+<section class="card"><h2>Thông tin báo giá</h2><div class="inputs">
+<label>Sản phẩm<select id="product"><option value="TP11" data-unit="156618.56">TP11</option><option value="TP12" data-unit="197604.96">TP12</option></select></label>
+<label>Số lượng combo<input id="qty" type="number" min="1" step="1" value="10"></label>
+<label>Cộng giá bán lẻ (%)<input id="retail" type="number" step="0.01" value="20"></label>
+<label>Cộng giá bán sỉ (%)<input id="wholesale" type="number" step="0.01" value="10"></label>
+</div><p style="margin:14px 0 0"><small>Tỷ lệ cộng tính trên giá thành chuẩn. Báo giá chưa gồm thuế, phí giao hàng và chiết khấu.</small></p></section>
+<section class="card"><h2>Kết quả tính</h2><div class="totals">
+<div>Chuẩn mỗi combo<strong id="unit">—</strong></div><div>Chuẩn cả lô<strong id="total">—</strong></div>
+<div>Giá lẻ / combo<strong id="retailPrice">—</strong></div><div>Giá sỉ / combo<strong id="wholesalePrice">—</strong></div>
+</div><p id="margin" style="margin-top:14px"></p><p id="warning" class="warn" role="status" aria-live="polite">Nếu bảng giá vẫn hiện dấu gạch ngang, hãy mở tệp HTML trực tiếp bằng Chrome hoặc Edge để chạy phép tính.</p>
+<small>Nguồn: SP2, GiaThanhChuan. Mức cộng nhân công và chi phí chung theo Phiếu 05 là 12% chi phí vật tư.</small></section>
+<section class="card"><h2>Nhận xét bằng AI</h2>
+<p>AI chọn nhận xét theo biên lợi nhuận và cảnh báo đã tính. Kết quả báo giá vẫn lấy từ bảng tính phía trên.</p>
+<div class="actions"><button id="ai" type="button" disabled>Phân tích bằng AI trên máy</button><button id="copy" type="button" disabled>Sao chép lời nhắc</button></div>
+<p id="aiStatus" role="status" aria-live="polite" style="margin-top:12px"></p>
+<div class="ai-output" id="aiOutput"></div>
+<details><summary>Lời nhắc và dữ liệu gửi cho AI</summary><textarea id="prompt" rows="7" readonly aria-label="Lời nhắc"></textarea>
+<label>Dán phản hồi JSON từ phiên AI riêng tư<textarea id="review" rows="3"></textarea></label>
+<button type="button" id="import" disabled>Kiểm tra và hiển thị phản hồi</button></details></section>
+</main>
+<script>
+const get=id=>document.getElementById(id);
+const format=new Intl.NumberFormat('vi-VN',{minimumFractionDigits:2,maximumFractionDigits:2});
+const percent=new Intl.NumberFormat('vi-VN',{maximumFractionDigits:2});
+const currency=value=>format.format(value)+' đ';
+const round=value=>Math.round(value*100)/100;
+const messages={
+  positive:'Hai kênh đều có phần chênh dương trên giá thành chuẩn. So thêm chi phí bán hàng thực tế trước khi chốt.',
+  loss:'Báo giá có kênh dưới giá thành chuẩn. Kiểm lại tỷ lệ cộng trước khi gửi.',
+  breakeven:'Có kênh vừa bằng giá thành chuẩn. Các chi phí ngoài giá thành có thể làm báo giá bị lỗ.',
+  thin:'Biên thấp nhất dưới mức tham chiếu của công cụ. Rà phí vận chuyển, chiết khấu và biến động vật tư.',
+  inverted:'Giá sỉ cao hơn giá lẻ. Kiểm lại chính sách giá theo kênh.',
+  next:'Xác nhận điều kiện bán và các khoản phí phát sinh trước khi phát hành báo giá.'
+};
+let revision=0, current=null, aiBusy=false;
+function explain(raw, modelLabel){
+ if(!current)throw new Error('Hãy nhập đủ dữ liệu báo giá trước.');
+ const input=raw.trim();
+ if(!input)throw new Error('Hãy dán phản hồi AI vào ô bên trên.');
+ const fenced=input.match(/^\x60\x60\x60(?:json)?\s*([\s\S]*?)\s*\x60\x60\x60$/i);
+ let result;
+ try{result=JSON.parse(fenced?fenced[1]:input)}
+ catch{throw new Error('Chưa đọc được JSON. Chỉ dán phần JSON trong phản hồi AI, có thể kèm khối mã.')}
+ if(!Array.isArray(result?.tags)||result.tags.length<1||result.tags.length>3||
+    result.tags.some(tag=>typeof tag!=='string')){
+  throw new Error('Phản hồi cần có trường tags chứa từ 1 đến 3 mã nhận xét.');
+ }
+ const tags=result.tags.map(tag=>tag.trim().toLowerCase());
+ if(new Set(tags).size!==tags.length)throw new Error('Mỗi mã nhận xét chỉ được dùng một lần.');
+ const invalid=tags.filter(tag=>!current.allowed.includes(tag));
+ if(invalid.length)throw new Error('Mã '+invalid.join(', ')+' không áp dụng cho báo giá này. Mã hợp lệ: '+current.allowed.join(', ')+'.');
+ if(!tags.includes(current.mainTag))throw new Error('Thiếu mã kết luận '+current.mainTag+' cho báo giá hiện tại.');
+ get('aiOutput').textContent=tags.map(tag=>messages[tag]).join('\n');
+ get('aiStatus').textContent=modelLabel;
+}
+function readNumber(id){const value=get(id).value;return value===''?NaN:Number(value)}
+function recalculate(){
+ revision++;current=null;get('aiOutput').textContent='';get('aiStatus').textContent='';
+ const selected=get('product').selectedOptions[0];
+ const product=selected?.value,unit=Number(selected?.dataset.unit),qty=readNumber('qty');
+ const rates=[readNumber('retail'),readNumber('wholesale')];
+ const valid=Number.isInteger(qty)&&qty>0&&qty<=1000000&&rates.every(x=>Number.isFinite(x)&&x>-100&&x<=1000)
+  &&Number.isFinite(unit)&&unit>0;
+ for(const id of ['ai','copy','import'])get(id).disabled=!valid||aiBusy;
+ get('prompt').value='';
+ if(!valid){
+  for(const id of ['unit','total','retailPrice','wholesalePrice'])get(id).textContent='—';
+  get('margin').textContent='';
+  get('warning').className='warn';
+  get('warning').textContent='Kiểm tra mã sản phẩm, số lượng nguyên dương tối đa 1.000.000 và hai tỷ lệ lớn hơn −100%, tối đa 1.000%.';
+  return;
+ }
+ const prices=rates.map(rate=>round(unit*(1+rate/100)));
+ const margins=prices.map(price=>100*(1-unit/price));
+ get('unit').textContent=currency(unit);get('total').textContent=currency(round(qty*unit));
+ get('retailPrice').textContent=currency(prices[0]);get('wholesalePrice').textContent=currency(prices[1]);
+ get('margin').textContent='Biên lãi gộp lẻ '+percent.format(margins[0])+'%, sỉ '+percent.format(margins[1])+'%. Tổng giá lẻ '+currency(round(prices[0]*qty))+', tổng giá sỉ '+currency(round(prices[1]*qty))+'.';
+ const mainTag=prices.some(price=>price<unit)?'loss':prices.some(price=>price===unit)?'breakeven':'positive';
+ const warnings=[...(['loss','breakeven'].includes(mainTag)?[mainTag]:[]),
+  ...(Math.min(...margins)<8?['thin']:[]),...(prices[1]>prices[0]?['inverted']:[])];
+ get('warning').className=warnings.length?'warn':'ok';
+ get('warning').textContent=warnings.length?warnings.map(tag=>messages[tag]).join(' '):'Cả hai mức giá cao hơn giá thành và đạt biên tham chiếu 8%.';
+ const allowed=[...new Set([mainTag,...warnings,'next'])];
+ current={allowed,mainTag};
+ get('prompt').value='Chọn từ 1 đến 3 mã nhận xét phù hợp. Bắt buộc có '+mainTag+'. Chỉ dùng các mã cho phép. Trả JSON dạng {"tags":["mã"]}. Không viết số, không ước lượng chi phí, không gọi công cụ.\n'+
+  JSON.stringify({product,qty,unitCost:unit,prices,marginPercent:margins.map(round),
+    allowed: Object.fromEntries(allowed.map(tag=>[tag,messages[tag]]))},null,2);
+}
+get('ai').addEventListener('click',async()=>{
+ if(!current)return;
+ const version=revision,prompt=get('prompt').value;
+ let session;
+ try{
+  if(!globalThis.LanguageModel)throw new Error('Chrome chưa cung cấp AI trên máy. Bạn có thể dùng lời nhắc bên dưới trong một phiên AI riêng tư.');
+  aiBusy=true;get('ai').disabled=true;
+  const availability=await LanguageModel.availability();
+  if(availability!=='available')throw new Error('Mô hình AI trên máy chưa sẵn sàng. Có thể dùng lời nhắc và nhập phản hồi JSON.');
+  session=await LanguageModel.create();
+  const raw=await session.prompt(prompt);
+  if(version===revision)explain(raw,'AI trên máy đã chọn các nhận xét bên dưới.');
+ }catch(error){if(version===revision)get('aiStatus').textContent=error.message}
+ finally{session?.destroy();aiBusy=false; if(current)for(const id of ['ai','copy','import'])get(id).disabled=false}
+});
+get('import').addEventListener('click',()=>{
+ get('aiOutput').textContent='';
+ try{explain(get('review').value,'Phản hồi nhập tay đã qua kiểm tra mã nhận xét.')}
+ catch(error){get('aiStatus').textContent=error.message}
+});
+get('copy').addEventListener('click',async()=>{
+ const area=get('prompt');area.parentElement.open=true;
+ try{await navigator.clipboard.writeText(area.value);get('aiStatus').textContent='Đã sao chép lời nhắc.'}
+ catch{area.focus();area.select();get('aiStatus').textContent='Lời nhắc đã được chọn. Nhấn Ctrl+C để sao chép.'}
+});
+for(const id of ['product','qty','retail','wholesale'])get(id).addEventListener('input',recalculate);
+recalculate();
+</script></body></html>
